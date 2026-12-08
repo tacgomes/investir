@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
 from typing import Final
 
-from moneyed import get_currency
+from moneyed import Currency
+
+from investir.config import config
 
 # Minimum timestamp for an order. Different rules apply on orders made
 # before 6 April 2008. See:
@@ -25,4 +27,19 @@ CURRENCY_CODES: Final = frozenset(
     ]
 )
 
-BASE_CURRENCY: Final = get_currency("GBP")
+CURRENCY_SYMBOLS: Final = {
+    "GBP": "£",
+    "EUR": "€",
+    "USD": "$",
+    "CHF": "CHF",
+}
+
+
+def get_base_currency() -> Currency:
+    """Return the configured base currency."""
+    return config.currency
+
+
+def get_currency_symbol() -> str:
+    """Return the symbol for the configured base currency."""
+    return CURRENCY_SYMBOLS.get(config.currency.code, config.currency.code)
