@@ -70,6 +70,18 @@ command-line interface.
 View a capital gains report with the information required to fill out
 the Capital Gains SA108 form for the Self Assessment tax return:
 
+The `--country` option (`UK` by default, or `PT`) selects the fiscal
+rules: base currency, tax year period and calculation method.
+
+| Country | Currency | Tax year        | Method                                    |
+|---------|----------|-----------------|-------------------------------------------|
+| `UK`    | GBP      | 6 April - 5 April | UK [share identification rules]         |
+| `PT`    | EUR      | Calendar year   | FIFO (First In, First Out)                |
+
+With FIFO, the *Identification* column of the report shows `FIFO` and
+entries of a same disposal and acquisition date are aggregated in a
+single row unless `--no-aggregate` is used.
+
 ```console
 $ investir capital-gains data/freetrade.csv
 Capital Gains Tax Report 2021/22

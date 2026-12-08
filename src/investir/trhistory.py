@@ -15,8 +15,12 @@ T = TypeVar("T", bound=Transaction)
 
 
 def unique_and_sorted(transactions: Sequence[T] | None) -> Sequence[T]:
-    """Remove duplicated transactions and sort them by timestamp."""
-    return sorted(set(transactions or []), key=lambda tr: tr.timestamp)
+    """Remove duplicated transactions and sort them by timestamp.
+
+    Transactions sharing the same timestamp keep their original relative
+    order, so that the result is deterministic across runs.
+    """
+    return sorted(dict.fromkeys(transactions or []), key=lambda tr: tr.timestamp)
 
 
 class Security(NamedTuple):

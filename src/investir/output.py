@@ -1,17 +1,18 @@
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import TypeVar
 
-from investir.config import config
-from investir.const import BASE_CURRENCY
+from investir.config import CostsBasis, config
+from investir.const import get_base_currency, get_currency_symbol
 from investir.exceptions import AmbiguousTickerError
 from investir.prettytable import Field, Format, OutputFormat, PrettyTable
-from investir.taxcalculator import TaxCalculator
+from investir.taxcalculator import CapitalGain, TaxCalculator
 from investir.transaction import (
     Acquisition,
     Disposal,
+    Fees,
     Transaction,
 )
 from investir.trhistory import TransactionHistory
@@ -23,9 +24,9 @@ T = TypeVar("T", bound=Transaction)
 logger = logging.getLogger(__name__)
 
 
-def gbp(amount: Decimal) -> str:
+def format_currency(amount: Decimal) -> str:
     sign = "" if amount >= 0.0 else "-"
-    return f"{sign}£{abs(amount):.2f}"
+    return f"{sign}{get_currency_symbol()}{abs(amount):.2f}"
 
 
 @dataclass
@@ -41,14 +42,20 @@ class CapitalGainsSummary:
         return self.total_gains - self.total_losses
 
     def __str__(self) -> str:
+        gains = format_currency(self.total_gains)
+        proceeds = format_currency(self.disposal_proceeds)
+        losses = format_currency(self.total_losses)
+        costs = format_currency(self.total_cost)
+        net = format_currency(self.net_gains)
+
         return (
             f"{'Number of disposals:':40}{self.num_disposals:>10}      "
-            f"{'Gains in the year, before losses:':34}{gbp(self.total_gains):>10}\n"
-            f"{'Disposal proceeds:':40}{gbp(self.disposal_proceeds):>10}      "
-            f"{'Losses in the year:':34}{gbp(self.total_losses):>10}\n"
+            f"{'Gains in the year, before losses:':34}{gains:>10}\n"
+            f"{'Disposal proceeds:':40}{proceeds:>10}      "
+            f"{'Losses in the year:':34}{losses:>10}\n"
             f"{'Allowable costs (incl. purchase price):':40}"
-            f"{gbp(self.total_cost):>10}      "
-            f"{'Net gain or loss:':34}{gbp(self.net_gains):>10}\n"
+            f"{costs:>10}      "
+            f"{'Net gain or loss:':34}{net:>10}\n"
         )
 
 
@@ -88,6 +95,7 @@ class OutputGenerator:
         ticker_filter: Ticker | None,
         gains_only: bool,
         losses_only: bool,
+        aggregate: bool = True,
     ) -> None:
         if tax_year_filter is not None:
             tax_years: Sequence = [tax_year_filter]
@@ -96,7 +104,7 @@ class OutputGenerator:
 
         for tax_year_idx, tax_year in enumerate(tax_years):
             table, summary = self._create_capital_gains_table_and_summary(
-                tax_year, ticker_filter, gains_only, losses_only
+                tax_year, ticker_filter, gains_only, losses_only, aggregate
             )
 
             if table:
@@ -262,6 +270,7 @@ class OutputGenerator:
         ticker_filter: Ticker | None,
         gains_only: bool,
         losses_only: bool,
+        aggregate: bool = True,
     ) -> tuple[PrettyTable, CapitalGainsSummary]:
         assert not (gains_only and losses_only)
 
@@ -272,16 +281,21 @@ class OutputGenerator:
                 Field("Security Name"),
                 Field("ISIN"),
                 Field("Quantity", Format.QUANTITY),
-                Field(f"Cost ({BASE_CURRENCY})", Format.DECIMAL),
-                Field(f"Proceeds ({BASE_CURRENCY})", Format.DECIMAL),
-                Field(f"Gain/loss ({BASE_CURRENCY})", Format.DECIMAL),
+                Field(f"Cost ({get_base_currency()})", Format.DECIMAL),
+                Field(f"Proceeds ({get_base_currency()})", Format.DECIMAL),
+                Field(f"Gain/loss ({get_base_currency()})", Format.DECIMAL),
             ]
         )
 
         num_disposals = 0
         disposal_proceeds = total_cost = total_gains = total_losses = Decimal("0.0")
 
-        for cg in self._taxcalc.capital_gains(tax_year):
+        capital_gains = self._taxcalc.capital_gains(tax_year)
+
+        if config.costs_basis == CostsBasis.FIFO and aggregate:
+            capital_gains = self._aggregate_fifo(capital_gains)
+
+        for cg in capital_gains:
             if ticker_filter is not None and cg.disposal.ticker != ticker_filter:
                 continue
 
@@ -318,6 +332,46 @@ class OutputGenerator:
 
         return table, summary
 
+    @staticmethod
+    def _aggregate_fifo(capital_gains: Sequence[CapitalGain]) -> list[CapitalGain]:
+        """Aggregate FIFO entries with the same disposal date, acquisition
+        date and ISIN, so that a single disposal split across several
+        orders is reported in a single row.
+        """
+        groups: dict[tuple, list[CapitalGain]] = {}
+        for cg in capital_gains:
+            key = (cg.disposal.date, cg.acquisition_date, cg.disposal.isin)
+            groups.setdefault(key, []).append(cg)
+
+        aggregated = []
+        for group in groups.values():
+            if len(group) == 1:
+                aggregated.append(group[0])
+                continue
+
+            first = group[0]
+            gross_proceeds = sum(
+                (cg.disposal.gross_proceeds for cg in group),
+                first.disposal.total.currency.zero,
+            )
+            disposal = replace(
+                first.disposal,
+                total=gross_proceeds,
+                quantity=sum((cg.quantity for cg in group), Decimal("0.0")),
+                original_quantity=None,
+                fees=Fees(default_currency=first.disposal.total.currency),
+            )
+            aggregated.append(
+                CapitalGain(
+                    disposal,
+                    sum((cg.cost for cg in group), Decimal("0.0")),
+                    first.acquisition_date,
+                    first.costs_basis,
+                )
+            )
+
+        return aggregated
+
     def _create_holdings_table(
         self, ticker_filter: Ticker | None = None, show_gain_loss: bool = False
     ) -> PrettyTable:
@@ -325,15 +379,15 @@ class OutputGenerator:
             [
                 Field("Security Name"),
                 Field("ISIN"),
-                Field(f"Cost ({BASE_CURRENCY})", Format.DECIMAL),
+                Field(f"Cost ({get_base_currency()})", Format.DECIMAL),
                 Field("Quantity", Format.QUANTITY),
                 Field(
-                    f"Current Value ({BASE_CURRENCY})",
+                    f"Current Value ({get_base_currency()})",
                     Format.DECIMAL,
                     visible=show_gain_loss,
                 ),
                 Field(
-                    f"Gain/Loss ({BASE_CURRENCY})",
+                    f"Gain/Loss ({get_base_currency()})",
                     Format.DECIMAL,
                     visible=show_gain_loss,
                 ),

@@ -386,3 +386,83 @@ def test_tax_calculator_error(execute):
         result = execute([cmd, str(csv_file)])
         assert "Records appear to be incomplete" in result.stderr
         assert result.exit_code != EX_OK
+
+
+EUR_DATA_FILE = str(TEST_DIR / "trading212_eur_fifo.csv")
+
+
+def test_country_pt_calculates_capital_gains_using_fifo(execute):
+    result = execute(
+        ["--country", "PT", "capital-gains", "--tax-year", "2024", EUR_DATA_FILE]
+    )
+    assert not result.stderr
+    assert result.exit_code == EX_OK
+
+    lines = result.stdout.splitlines()
+    assert "1st January 2024 to 31st December 2024" in lines
+    assert "Cost (EUR)" in result.stdout
+
+    (row,) = [line for line in lines if re.match(r"\s+10/06/2024", line)]
+    # FIFO: 10 shares @ 10 + 5 shares @ 20 = 200 (not the 225 pool average).
+    assert row.split() == [
+        "10/06/2024",
+        "FIFO",
+        "Test",
+        "ETF",
+        "IE00B3WJKG14",
+        "15.00000000",
+        "200.00",
+        "450.00",
+        "250.00",
+    ]
+    assert "Net gain or loss:                    €250.00" in result.stdout
+
+
+def test_country_pt_calculates_holdings_using_fifo(execute):
+    result = execute(["--country", "PT", "holdings", EUR_DATA_FILE])
+    assert not result.stderr
+    assert result.exit_code == EX_OK
+
+    # 5 shares left from the 2nd acquisition, costing 5 @ 20.
+    assert "100.00" in result.stdout
+    assert "5.00000000" in result.stdout
+
+
+def test_fifo_aggregate_option_is_only_applied_with_country_pt(execute):
+    result = execute(
+        [
+            "--country",
+            "PT",
+            "capital-gains",
+            "--no-aggregate",
+            "--tax-year",
+            "2024",
+            EUR_DATA_FILE,
+        ]
+    )
+    assert not result.stderr
+    assert result.exit_code == EX_OK
+    assert "Number of disposals:                             1" in result.stdout
+
+
+def test_method_option_does_not_exist(execute):
+    result = execute(["capital-gains", "--method", "fifo", DATA_FILE1])
+    assert not result.stdout
+    assert "--method" in result.stderr
+    assert result.exit_code != EX_OK
+
+
+def test_country_pt_capital_gains_2024_with_real_world_orders(execute):
+    # Anonymised Trading212 statement in EUR. Orders are already in the
+    # base currency so no exchange rates are required (offline mode).
+    data_file = str(PROJECT_DIR / "data" / "trading212_eur_2024.csv")
+    result = execute(
+        ["--country", "PT", "capital-gains", "--tax-year", "2024", data_file]
+    )
+    assert not result.stderr
+    assert result.exit_code == EX_OK
+
+    assert "Number of disposals:                             6" in result.stdout
+    assert "€22718.53" in result.stdout
+    assert "€21905.12" in result.stdout
+    assert "Net gain or loss:                    €813.41" in result.stdout

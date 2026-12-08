@@ -1,15 +1,15 @@
 import logging
-from collections import defaultdict, namedtuple
+from collections import defaultdict, deque, namedtuple
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, TypeAlias, TypeVar, cast
 
-from moneyed import GBP, Money
+from moneyed import Money
 
-from investir.config import config
-from investir.const import BASE_CURRENCY
+from investir.config import CostsBasis, config
+from investir.const import get_base_currency, get_currency_symbol
 from investir.exceptions import IncompleteRecordsError, InvestirError
 from investir.fees import scalar_op
 from investir.findata import FinancialData
@@ -41,6 +41,7 @@ class CapitalGain:
     disposal: Disposal
     cost: Decimal
     acquisition_date: date | None = None
+    costs_basis: CostsBasis = CostsBasis.HMRC
 
     @property
     def gain_loss(self) -> Decimal:
@@ -59,6 +60,9 @@ class CapitalGain:
 
     @property
     def identification(self) -> str:
+        if self.costs_basis == CostsBasis.FIFO:
+            return "FIFO"
+
         match self.acquisition_date:
             case None:
                 return "Section 104"
@@ -68,13 +72,14 @@ class CapitalGain:
                 return f"Bed & B. ({self.acquisition_date})"
 
     def __str__(self) -> str:
+        sym = get_currency_symbol()
         return (
             f"{self.disposal.date} "
             f"{self.disposal.isin:<4} "
             f"quantity: {self.quantity}, "
-            f"cost: £{self.cost:.2f}, "
-            f"proceeds: £{self.disposal.gross_proceeds.amount}, "
-            f"gain: £{self.gain_loss:.2f}, "
+            f"cost: {sym}{self.cost:.2f}, "
+            f"proceeds: {sym}{self.disposal.gross_proceeds.amount}, "
+            f"gain: {sym}{self.gain_loss:.2f}, "
             f"identification: {self.identification}"
         )
 
@@ -133,7 +138,9 @@ class TaxCalculator:
         holding = self._holdings[isin]
         security_name = self._trhistory.get_security_name(isin) or ""
         if (price := self._findata.get_security_price(isin, security_name)) and (
-            price_base_currency := self._findata.convert_money(price, BASE_CURRENCY)
+            price_base_currency := self._findata.convert_money(
+                price, get_base_currency()
+            )
         ):
             return holding.quantity * price_base_currency.amount
 
@@ -148,9 +155,9 @@ class TaxCalculator:
 
         orders = self._trhistory.orders
 
-        # Convert acquisitions and disposals not realised in pound
-        # sterling to use monetary values specified in this currency.
-        orders = [self._convert_to_sterling(o) for o in orders]
+        # Convert acquisitions and disposals not realised in the base
+        # currency to use monetary values specified in this currency.
+        orders = [self._convert_to_base_currency(o) for o in orders]
 
         # Exclude forex fees from the `total` and `fees` fields if
         # necessary.
@@ -162,6 +169,92 @@ class TaxCalculator:
         # consolidation event.
         orders = [self._normalise_quantity(o) for o in orders]
 
+        if config.costs_basis == CostsBasis.FIFO:
+            self._calculate_fifo(orders)
+        else:
+            self._calculate_hmrc(orders)
+
+        # Capital gains are calculated ticker by ticker in order to be
+        # able to show all the intermediary calculations grouped together
+        # as a future improvement. However, for the report, it is more
+        # intuitive to show the capital gain transactions ordered by
+        # their disposal date.
+        for year, events in self._capital_gains.items():
+            self._capital_gains[year] = sorted(
+                events, key=lambda te: (te.disposal.timestamp, te.disposal.isin)
+            )
+
+    def _calculate_fifo(self, orders: Sequence[Order]) -> None:
+        """Calculate capital gains using FIFO (First In, First Out).
+
+        Orders are replayed chronologically. Acquisitions are queued per
+        security and each disposal consumes the oldest queued acquisitions
+        first. The acquisition date reported is the one of the oldest
+        acquisition (i.e. the first one consumed) by the disposal.
+        """
+        queues: dict[ISIN, deque[Acquisition]] = defaultdict(deque)
+
+        # `sorted` is stable so orders with the same timestamp keep
+        # the relative order in which they were provided.
+        for order in sorted(orders, key=lambda o: o.timestamp):
+            queue = queues[order.isin]
+
+            if isinstance(order, Acquisition):
+                queue.append(order)
+                continue
+
+            assert isinstance(order, Disposal)
+
+            remaining = order.quantity
+            cost = Decimal("0.0")
+            acquisition_date: date | None = None
+
+            while remaining > 0 and queue:
+                acquisition = queue.popleft()
+
+                if acquisition_date is None:
+                    acquisition_date = acquisition.date
+
+                if acquisition.quantity > remaining:
+                    # Partially consume the acquisition and put the
+                    # remainder back at the front of the queue.
+                    acquisition, remainder = acquisition.split(remaining)
+                    queue.appendleft(remainder)
+
+                cost += acquisition.total.amount
+                remaining -= acquisition.quantity
+
+            if remaining > 0:
+                raise_or_warn(
+                    IncompleteRecordsError(
+                        order.isin,
+                        self._trhistory.get_security_name(order.isin) or "?",
+                    )
+                )
+                logger.warning("Not calculating holding for %s", order.isin)
+                queue.clear()
+                continue
+
+            self._capital_gains[order.tax_year()].append(
+                CapitalGain(
+                    order,
+                    cost + order.fees.total.amount,
+                    acquisition_date,
+                    CostsBasis.FIFO,
+                )
+            )
+
+        # Whatever is left in the queues are the current holdings.
+        for isin, queue in queues.items():
+            if queue:
+                self._holdings[isin] = Section104Holding(
+                    isin,
+                    sum((a.total.amount for a in queue), Decimal("0.0")),
+                    sum((a.quantity for a in queue), Decimal("0.0")),
+                )
+
+    def _calculate_hmrc(self, orders: Sequence[Order]) -> None:
+        """Calculate capital gains using the HMRC share identification rules."""
         # Group together orders that have the same isin, date and type.
         same_day = self._group_same_day(orders)
 
@@ -184,24 +277,16 @@ class TaxCalculator:
             # Process shares disposed from a Section 104 pool.
             self._process_section104_disposals(isin)
 
-        # Capital gains are calculated ticker by ticker in order to be
-        # able to show all the intermediary calculations grouped together
-        # as a future improvement. However, for the report, it is more
-        # intuitive to show the capital gain transactions ordered by
-        # their disposal date.
-        for year, events in self._capital_gains.items():
-            self._capital_gains[year] = sorted(
-                events, key=lambda te: (te.disposal.timestamp, te.disposal.isin)
-            )
+    def _convert_to_base_currency(self, order: Order) -> Order:
+        base = get_base_currency()
 
-    def _convert_to_sterling(self, order: Order) -> Order:
         def convert(m):
             if m is None:
                 return m
-            if (new_m := self._findata.convert_money(m, GBP, order.date)) is None:
+            if (new_m := self._findata.convert_money(m, base, order.date)) is None:
                 raise InvestirError(
                     f"Failed to get historical exchange rate for "
-                    f"GBP-{m.currency} on {order.date}"
+                    f"{base.code}-{m.currency} on {order.date}"
                 )
             return new_m
 
@@ -211,14 +296,14 @@ class TaxCalculator:
             # Multiple fees in different currencies: conversion needed.
             fees_currency = None
 
-        if (order.total.currency, fees_currency) != (GBP, GBP):
+        if (order.total.currency, fees_currency) != (base, base):
             total = convert(order.total)
-            fees = scalar_op(convert, order.fees)
+            fees = replace(scalar_op(convert, order.fees), default_currency=base)
             return replace(
                 order,
                 total=total,
                 fees=fees,
-                notes="Conversion to sterling from order {order.number}",
+                notes=f"Conversion to {base.code} from order {order.number}",
             )
 
         return order

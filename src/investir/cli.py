@@ -10,7 +10,7 @@ from typing import Annotated, Optional
 import click
 import typer
 
-from investir.config import config
+from investir.config import Country, config
 from investir.exceptions import InvestirError
 from investir.findata import (
     FinancialData,
@@ -238,6 +238,17 @@ def main_callback(
             ),
         ),
     ] = config.cache_dir,
+    country: Annotated[
+        Country,
+        typer.Option(
+            "--country",
+            help=(
+                "Country whose fiscal rules to apply: base currency, tax year "
+                "period and calculation method (UK: HMRC share identification "
+                "rules; PT: FIFO)."
+            ),
+        ),
+    ] = Country.UK,
     verbose: Annotated[
         bool, typer.Option("--verbose", help="Enable additional logging.")
     ] = False,
@@ -262,6 +273,7 @@ def main_callback(
     config.strict = strict
     config.offline = offline
     config.cache_dir = cache_dir
+    config.apply_country(country)
 
     if quiet:
         config.log_level = logging.CRITICAL
@@ -377,6 +389,16 @@ def capital_gains_command(
     losses_only: Annotated[
         bool, typer.Option("--losses", help="Show only capital losses.")
     ] = False,
+    aggregate: Annotated[
+        bool,
+        typer.Option(
+            "--aggregate/--no-aggregate",
+            help=(
+                "Aggregate entries of a same disposal and acquisition date "
+                "(only applicable to FIFO, i.e. --country PT)."
+            ),
+        ),
+    ] = True,
     tax_year: TaxYearOpt = None,
     ticker: TickerOpt = None,
     include_fx_fees: IncludeFxFeesOpt = config.include_fx_fees,
@@ -402,7 +424,9 @@ def capital_gains_command(
 
     try:
         outputter = make_output_generator(parse(files), ctx)
-        outputter.show_capital_gains(format, tax_year, ticker, gains_only, losses_only)
+        outputter.show_capital_gains(
+            format, tax_year, ticker, gains_only, losses_only, aggregate
+        )
     except InvestirError as ex:
         abort(ex)
 

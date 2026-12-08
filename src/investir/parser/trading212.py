@@ -74,6 +74,7 @@ class Trading212Parser(ParserBase):
         F("Currency (Finra fee)"),
         F("Transaction fee"),
         F("Currency (Transaction fee)"),
+        F("ATM Withdrawal Fee"),
         # Legacy
         F("Stamp duty (GBP)"),
         F("Stamp duty reserve tax (GBP)"),
@@ -127,6 +128,9 @@ class Trading212Parser(ParserBase):
             "Card debit": None,
             "Spending cashback": None,
             "Currency conversion": None,
+            "New card cost": None,
+            "Custom stock distribution": None,
+            "Card ATM Withdrawal": None,
         }
 
         self.validate_fields()

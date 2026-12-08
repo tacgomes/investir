@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 from moneyed import Money
 
-from investir.config import config
+from investir.config import CostsBasis, Country, config
 from investir.exceptions import InvestirError
 from investir.typing import TaxYear
 from investir.utils import (
@@ -35,6 +35,48 @@ def test_tax_year_short_date():
 
 def test_tax_year_full_date():
     assert tax_year_full_date(TaxYear(2024)) == "6th April 2023 to 5th April 2024"
+
+
+def test_tax_year_calendar_year_fiscal():
+    config.apply_country(Country.PT)
+
+    assert date_to_tax_year(date(2023, 1, 1)) == 2023
+    assert date_to_tax_year(date(2023, 12, 31)) == 2023
+    assert date_to_tax_year(date(2024, 1, 1)) == 2024
+    assert tax_year_short_date(TaxYear(2024)) == "2024"
+    assert tax_year_full_date(TaxYear(2024)) == "1st January 2024 to 31st December 2024"
+
+
+def test_apply_country_sets_currency_and_tax_year():
+    config.apply_country(Country.PT)
+    assert config.currency.code == "EUR"
+    assert config.costs_basis == CostsBasis.FIFO
+    assert config.calendar_year_fiscal
+
+    config.apply_country(Country.UK)
+    assert config.currency.code == "GBP"
+    assert config.costs_basis == CostsBasis.HMRC
+    assert not config.calendar_year_fiscal
+
+
+@pytest.mark.parametrize(
+    "start_day,expected_end",
+    [
+        (1, "28th February 2025"),
+        (2, "1st March 2025"),
+        (3, "2nd March 2025"),
+        (4, "3rd March 2025"),
+        (12, "11th March 2025"),
+        (13, "12th March 2025"),
+    ],
+)
+def test_tax_year_full_date_ordinal_suffixes(start_day, expected_end):
+    config.tax_year_start_month = 3
+    config.tax_year_start_day = start_day
+
+    start, end = tax_year_full_date(TaxYear(2025)).split(" to ")
+    assert start.endswith("March 2024")
+    assert end == expected_end
 
 
 def test_multifilter():
