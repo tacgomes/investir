@@ -48,7 +48,7 @@ def read_monetary_field(row: Row, amount_field: str) -> Money | None:
 class Trading212Parser(ParserBase):
     SCHEMA: Final = (
         F("Action", required=True),
-        F("Time", required=True),
+        F("Time", "Time (UTC)", required=True),
         F("Notes"),
         F("ID"),
         F("ISIN"),
