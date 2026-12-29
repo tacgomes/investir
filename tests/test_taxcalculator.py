@@ -689,27 +689,44 @@ def test_capital_gains_on_orders_not_realised_in_pound_sterling(make_tax_calcula
         fees=Fees(finra=Money("0.6", "USD")),
     )
 
+    order3 = Disposal(
+        datetime(2019, 9, 1, tzinfo=timezone.utc),
+        isin=ISIN("X"),
+        total=Money("150.0", "USD"),
+        quantity=Decimal("1.0"),
+        fees=Fees(default_currency=USD),
+    )
+
     taxcalc = make_tax_calculator(
-        [order1, order2],
+        [order1, order2, order3],
         historical_rates=[
             Decimal("0.775"),
             Decimal("0.775"),
             Decimal("0.76"),
             Decimal("0.76"),
+            Decimal("0.75"),
+            Decimal("0.75"),
         ],
     )
 
     capital_gains = taxcalc.capital_gains()
-    assert len(capital_gains) == 1
+    assert len(capital_gains) == 2
 
     cg = capital_gains[0]
     assert cg.cost == Decimal("387.9560")
     assert cg.quantity == Decimal("5.0")
     assert cg.gain_loss == Decimal("752.5000")
 
+    # Verify that for the disposal with no fees attached (order3), the fees
+    # default currency is set to sterling, so that the disposal total and fees
+    # total (which will be zero-valued) can be added together to calculate the
+    # gross proceeds.
+    cg = capital_gains[1]
+    assert cg.disposal.gross_proceeds == Money("112.500", "GBP")
+
     holding = taxcalc.holding(Ticker("X"))
-    assert holding.cost == Decimal("387.5")
-    assert holding.quantity == Decimal("5.0")
+    assert holding.cost == Decimal("310.0")
+    assert holding.quantity == Decimal("4.0")
 
     taxcalc = make_tax_calculator(
         [order1, order2],

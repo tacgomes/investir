@@ -213,7 +213,7 @@ class TaxCalculator:
 
         if (order.total.currency, fees_currency) != (GBP, GBP):
             total = convert(order.total)
-            fees = scalar_op(convert, order.fees)
+            fees = replace(scalar_op(convert, order.fees), default_currency=GBP)
             return replace(
                 order,
                 total=total,
