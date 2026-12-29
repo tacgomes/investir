@@ -20,7 +20,7 @@ optional-dependencies.lint = [
   "ruff ~= 0.14.0",
 ]
 optional-dependencies.test = [
-  "pandas == 2.2.3",
+  "pandas == 3.1.0",
   "pytest ~= 8.1.0",
   "pytest-cov ~= 5.0.0",
   "pytest-mock ~= 3.14.0"
