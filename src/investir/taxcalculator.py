@@ -218,7 +218,7 @@ class TaxCalculator:
                 order,
                 total=total,
                 fees=fees,
-                notes="Conversion to sterling from order {order.number}",
+                notes=f"Conversion to sterling from order {order.number}",
             )
 
         return order
@@ -234,7 +234,7 @@ class TaxCalculator:
                 order,
                 total=total,
                 fees=replace(order.fees, forex=None),
-                notes="Forex fees removed from order {order.number}",
+                notes=f"Forex fees removed from order {order.number}",
             )
 
         return order
