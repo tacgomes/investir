@@ -4,7 +4,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import KW_ONLY, dataclass
 from datetime import date
 from decimal import Decimal
-from enum import Enum
+from enum import Enum, StrEnum
 from functools import cache
 from typing import Any, Mapping, Set
 
@@ -15,7 +15,7 @@ from investir.const import BASE_CURRENCY
 from investir.utils import boldify
 
 
-class OutputFormat(str, Enum):
+class OutputFormat(StrEnum):
     TEXT = "text"
     CSV = "csv"
     JSON = "json"

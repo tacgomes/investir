@@ -3,7 +3,7 @@ import logging
 import operator
 from collections.abc import Callable, Sequence
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -38,7 +38,7 @@ class MutuallyExclusiveOption(click.exceptions.UsageError):
         super().__init__(f"Option {opt1} cannot be used together with option {opt2}")
 
 
-class RatesProvider(str, Enum):
+class RatesProvider(StrEnum):
     YAHOO_FINANCE = "yahoo-finance"
     HMRC_MONTHLY = "hmrc-monthly"
 
